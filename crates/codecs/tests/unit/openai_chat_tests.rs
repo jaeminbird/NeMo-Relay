@@ -462,6 +462,31 @@ fn test_decode_invalid_json_type() {
 // ===================================================================
 
 #[test]
+fn test_decode_response_custom_tool_call() {
+    let codec = OpenAIChatCodec;
+    let response = json!({
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_custom",
+                    "type": "custom",
+                    "custom": {"name": "code_exec", "input": "print('hello')"}
+                }]
+            },
+            "finish_reason": "tool_calls"
+        }]
+    });
+    let resp = codec.decode_response(&response).unwrap();
+    let tool_calls = resp.tool_calls.unwrap();
+    assert_eq!(tool_calls.len(), 1);
+    assert_eq!(tool_calls[0].id, "call_custom");
+    assert_eq!(tool_calls[0].name, "code_exec");
+    assert_eq!(tool_calls[0].arguments, json!("print('hello')"));
+}
+
+#[test]
 fn test_decode_response_tool_call_missing_function() {
     let codec = OpenAIChatCodec;
     let response = json!({

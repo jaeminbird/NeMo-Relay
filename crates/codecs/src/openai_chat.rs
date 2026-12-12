@@ -108,6 +108,14 @@ impl RawMessage {
 struct RawToolCall {
     id: Option<String>,
     function: Option<RawFunction>,
+    /// Free-form calls to `type: "custom"` tools carry `custom.input` instead of `function`.
+    custom: Option<RawCustomToolCall>,
+}
+
+#[derive(Deserialize)]
+struct RawCustomToolCall {
+    name: Option<String>,
+    input: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1179,7 +1187,15 @@ impl LlmResponseCodec for OpenAIChatCodec {
             .map(|tcs| {
                 tcs.into_iter()
                     .filter_map(|tc| {
-                        let func = tc.function?;
+                        let Some(func) = tc.function else {
+                            // Match the Responses codec: the free-form input is the arguments.
+                            let custom = tc.custom?;
+                            return Some(ResponseToolCall {
+                                id: tc.id.unwrap_or_default(),
+                                name: custom.name?,
+                                arguments: Json::String(custom.input.unwrap_or_default()),
+                            });
+                        };
                         let name = func.name?;
                         Some(ResponseToolCall {
                             id: tc.id.unwrap_or_default(),
