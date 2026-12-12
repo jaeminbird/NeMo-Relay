@@ -14,6 +14,7 @@ use super::{
     push_top_level_json_attributes, total_tokens_including_cache,
 };
 use crate::normalization::EventView;
+use crate::otel_genai::{canonical_reasoning_output_tokens, reasoning_output_tokens};
 use nemo_relay_types::Json;
 use nemo_relay_types::api::scope::ScopeType;
 use nemo_relay_types::codec::content::MessageView;
@@ -21,7 +22,7 @@ use nemo_relay_types::codec::request::{
     AnnotatedLlmRequest, ContentPart, Message, MessageContent, ToolDefinition,
 };
 use nemo_relay_types::codec::response::{
-    AnnotatedLlmResponse, FinishReason, ResponseToolCall, Usage,
+    AnnotatedLlmResponse, ApiSpecificResponse, FinishReason, ResponseToolCall, Usage,
 };
 use opentelemetry::KeyValue;
 use opentelemetry::trace::SpanKind;
@@ -157,6 +158,7 @@ pub fn end_attributes(event: &EventView<'_>) -> Vec<KeyValue> {
     if is_llm {
         push_llm_usage_attributes(
             &mut attributes,
+            event,
             Some(event.name()),
             normalized.as_deref(),
             usage.as_ref(),
@@ -176,6 +178,7 @@ pub fn end_attributes(event: &EventView<'_>) -> Vec<KeyValue> {
 
 pub(crate) fn push_llm_usage_attributes(
     attributes: &mut Vec<KeyValue>,
+    event: &EventView<'_>,
     provider: Option<&str>,
     response: Option<&AnnotatedLlmResponse>,
     usage: Option<&Usage>,
@@ -186,8 +189,26 @@ pub(crate) fn push_llm_usage_attributes(
     if let Some(v) = input_tokens_including_cache(provider, response, usage) {
         attributes.push(KeyValue::new("llm.token_count.prompt", v as i64));
     }
-    if let Some(v) = usage.completion_tokens {
+    // Gemini reports thinking tokens outside candidatesTokenCount; OpenInference
+    // completion counts include reasoning, as other providers already report.
+    let completion_tokens = match (
+        usage.completion_tokens,
+        gemini_thoughts_tokens(event, response),
+    ) {
+        (Some(completion), Some(thoughts)) => completion.checked_add(thoughts),
+        (completion, thoughts) => completion.or(thoughts),
+    };
+    if let Some(v) = completion_tokens {
         attributes.push(KeyValue::new("llm.token_count.completion", v as i64));
+    }
+    if let Some(v) = response
+        .and_then(|response| reasoning_output_tokens(event, response))
+        .or_else(|| canonical_reasoning_output_tokens(event))
+    {
+        attributes.push(KeyValue::new(
+            "llm.token_count.completion_details.reasoning",
+            v,
+        ));
     }
     if let Some(v) = total_tokens_including_cache(provider, response, usage) {
         attributes.push(KeyValue::new("llm.token_count.total", v as i64));
@@ -203,6 +224,20 @@ pub(crate) fn push_llm_usage_attributes(
             "llm.token_count.prompt_details.cache_write",
             v as i64,
         ));
+    }
+}
+
+fn gemini_thoughts_tokens(
+    event: &EventView<'_>,
+    response: Option<&AnnotatedLlmResponse>,
+) -> Option<u64> {
+    match response?.api_specific.as_ref() {
+        Some(ApiSpecificResponse::GeminiGenerateContent {
+            thoughts_tokens, ..
+        }) => canonical_reasoning_output_tokens(event)
+            .and_then(|value| u64::try_from(value).ok())
+            .or(*thoughts_tokens),
+        _ => None,
     }
 }
 

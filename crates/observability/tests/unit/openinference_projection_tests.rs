@@ -4288,3 +4288,73 @@ impl Drop for ResetPricingResolverGuard {
         let _ = reset_active_pricing_resolver();
     }
 }
+
+#[test]
+fn gemini_thinking_tokens_count_as_completion_and_reasoning_tokens() {
+    // Gemini reports thinking outside candidatesTokenCount. OpenInference counts
+    // them in the completion and as completion_details.reasoning, matching the
+    // OpenInference google-genai instrumentor and Relay's GenAI projection.
+    let event = make_scope_event_with_profile(
+        ScopeCategory::End,
+        Uuid::now_v7(),
+        None,
+        "gemini",
+        ScopeType::Llm,
+        None,
+        Some(
+            CategoryProfile::builder()
+                .annotated_response(Arc::new(
+                    serde_json::from_value::<AnnotatedLlmResponse>(json!({
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 60},
+                        "api_specific": {"api": "gemini_generate_content", "thoughts_tokens": 30}
+                    }))
+                    .unwrap(),
+                ))
+                .build(),
+        ),
+    );
+
+    let attributes = attr_map(&end_attributes(&event));
+    assert_attr(&attributes, "llm.token_count.prompt", "10");
+    assert_attr(&attributes, "llm.token_count.completion", "50");
+    assert_attr(
+        &attributes,
+        "llm.token_count.completion_details.reasoning",
+        "30",
+    );
+    assert_attr(&attributes, "llm.token_count.total", "60");
+}
+
+#[test]
+fn openai_responses_reasoning_tokens_emit_completion_details() {
+    let event = make_scope_event_with_profile(
+        ScopeCategory::End,
+        Uuid::now_v7(),
+        None,
+        "openai",
+        ScopeType::Llm,
+        None,
+        Some(
+            CategoryProfile::builder()
+                .annotated_response(Arc::new(
+                    serde_json::from_value::<AnnotatedLlmResponse>(json!({
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 50, "total_tokens": 60},
+                        "api_specific": {
+                            "api": "openai_responses",
+                            "output_tokens_details": {"reasoning_tokens": 30}
+                        }
+                    }))
+                    .unwrap(),
+                ))
+                .build(),
+        ),
+    );
+
+    let attributes = attr_map(&end_attributes(&event));
+    assert_attr(&attributes, "llm.token_count.completion", "50");
+    assert_attr(
+        &attributes,
+        "llm.token_count.completion_details.reasoning",
+        "30",
+    );
+}
